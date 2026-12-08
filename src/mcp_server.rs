@@ -595,6 +595,11 @@ impl AudioAnalyzerServer {
                             offset_times(&mut ds_crest, time_offset);
                             offset_times_array(&mut ds_bands, time_offset);
                             offset_times_array(&mut ds_contrast, time_offset);
+                            for (_, row) in ds_bands.iter_mut() {
+                                for v in row.iter_mut() {
+                                    *v = spectral::energy_to_db(*v);
+                                }
+                            }
                             result.push_str(&downsample::format_f32_series(
                                 "Spectral/Temporal Features Over Time",
                                 &[
@@ -621,7 +626,7 @@ impl AudioAnalyzerServer {
                                 .map(|&(name, _, _)| name)
                                 .collect();
                             result.push_str(&downsample::format_array_series(
-                                "Frequency Band Energy Over Time",
+                                "Frequency Band Energy Over Time (dB)",
                                 &band_col_names,
                                 &ds_bands,
                             ));
@@ -664,6 +669,7 @@ impl AudioAnalyzerServer {
                     harmonic::compute_chromagram(&audio.samples, audio.sample_rate, &spectrogram);
                 let tonnetz = harmonic::compute_tonnetz(&chromagram);
                 let (key, mode, confidence) = chromagram.estimate_key();
+                let (m_root, m_mode, m_score) = chromagram.estimate_mode();
 
                 let mut avg_chroma = [0.0_f32; 12];
                 for frame in &chromagram.chroma {
@@ -684,8 +690,8 @@ impl AudioAnalyzerServer {
                 ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
 
                 let mut result = format!(
-                    "Harmonic Analysis: {}\n\nEstimated Key: {} {} (confidence: {:.3})\n\nPitch Class Distribution:\n",
-                    params.path, key, mode, confidence,
+                    "Harmonic Analysis: {}\n\nEstimated Key: {} {} (confidence: {:.3})\nModal centre: {} {} (fit: {:.3}) — scale-template match, use when it differs from the major/minor key\n\nPitch Class Distribution:\n",
+                    params.path, key, mode, confidence, m_root, m_mode, m_score,
                 );
 
                 for (idx, (pc, energy)) in ranked.iter().enumerate() {
@@ -790,14 +796,19 @@ impl AudioAnalyzerServer {
                 spectrogram,
                 time_offset,
             }) => {
-                let analysis = rhythm::analyse_rhythm(&spectrogram, params.min_bpm, params.max_bpm);
+                let (analysis, passes) = if params.min_bpm.is_some() || params.max_bpm.is_some() {
+                    (rhythm::analyse_rhythm(&spectrogram, params.min_bpm, params.max_bpm), String::new())
+                } else {
+                    rhythm::analyse_rhythm_robust(&spectrogram)
+                };
 
                 let mut result = format!(
-                    "Rhythm Analysis: {}\n\nEstimated Tempo: {:.1} BPM (confidence: {:.3})\nDetected Beats: {}\n",
+                    "Rhythm Analysis: {}\n\nEstimated Tempo: {:.1} BPM (confidence: {:.3})\nDetected Beats: {}\n{}",
                     params.path,
                     analysis.tempo_bpm,
                     analysis.tempo_confidence,
                     analysis.beat_times.len(),
+                    passes,
                 );
 
                 if let Some(stats) = rhythm::beat_statistics(&analysis.beat_times) {
@@ -933,6 +944,7 @@ impl AudioAnalyzerServer {
                     harmonic::compute_chromagram(&audio.samples, audio.sample_rate, &spectrogram);
                 let tonnetz = harmonic::compute_tonnetz(&chromagram);
                 let (key, mode, key_confidence) = chromagram.estimate_key();
+                let (m_root, m_mode, m_score) = chromagram.estimate_mode();
 
                 let pitch_names = [
                     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
@@ -951,7 +963,7 @@ impl AudioAnalyzerServer {
                     avg_chroma.iter().copied().enumerate().collect();
                 ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
 
-                let rhythm_result = rhythm::analyse_rhythm(&spectrogram, None, None);
+                let (rhythm_result, tempo_passes) = rhythm::analyse_rhythm_robust(&spectrogram);
                 let beat_stats = rhythm::beat_statistics(&rhythm_result.beat_times);
 
                 let hpss_result = percussive::hpss(&spectrogram, None);
@@ -1042,6 +1054,7 @@ impl AudioAnalyzerServer {
                      Brilliance(6k–20k Hz):    {:.1}\n\n\
                      ── Harmonic Content ──\n\
                      Estimated key: {} {} (confidence: {:.3})\n\
+                     Modal centre: {} {} (fit: {:.3}) — scale-template match; prefer it when it differs from the major/minor key\n\
                      Top pitch classes:\n",
                     params.path,
                     section_info,
@@ -1105,6 +1118,9 @@ impl AudioAnalyzerServer {
                     key,
                     mode,
                     key_confidence,
+                    m_root,
+                    m_mode,
+                    m_score,
                 );
 
                 for (idx, (pc, energy)) in ranked.iter().take(6).enumerate() {
@@ -1132,6 +1148,7 @@ impl AudioAnalyzerServer {
                         stats.mean_bpm, stats.median_bpm, stats.tempo_stability,
                     ));
                 }
+                result.push_str(&tempo_passes);
 
                 // Percussive analysis summary
                 let avg_perc_ratio = avg(&perc_feats.percussive_ratio);
