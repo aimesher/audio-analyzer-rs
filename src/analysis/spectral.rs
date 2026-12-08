@@ -489,6 +489,12 @@ pub fn compute_mfccs(
 /// These map to how producers and mix engineers think about the spectrum:
 /// sub bass (rumble), bass (body), low-mids (mud/warmth), mids (vocals/presence),
 /// upper-mids (clarity/harshness), presence (detail/air), brilliance (sparkle).
+/// Convert a band RMS energy value to dB (floored at -120 dB), so quiet bands
+/// stay readable in time-series output instead of rounding to 0.000.
+pub fn energy_to_db(v: f32) -> f32 {
+    20.0 * v.max(1e-6).log10()
+}
+
 pub const FREQUENCY_BANDS: &[(&str, f32, f32)] = &[
     ("sub_bass", 20.0, 60.0),
     ("bass", 60.0, 250.0),

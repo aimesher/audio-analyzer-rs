@@ -317,11 +317,11 @@ pub fn format_unified_timeseries(
             }
         }
 
-        // Band energy columns (7)
+        // Band energy columns (7), in dB so quiet bands stay readable
         if let Some((data, _)) = band_data {
             for val in &data[i].1 {
                 out.push('\t');
-                write!(out, "{:.3}", val).unwrap();
+                write!(out, "{:.1}", super::spectral::energy_to_db(*val)).unwrap();
             }
         }
 

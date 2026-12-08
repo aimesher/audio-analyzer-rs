@@ -281,6 +281,73 @@ pub fn analyse_rhythm(
 /// Useful for understanding tempo stability — a metronome-locked track
 /// will have very consistent IBIs, while a free-tempo performance
 /// will show more variation.
+/// Run tempo estimation over several BPM search ranges and keep the pass
+/// whose beat grid is steadiest. A single wide-range pass often locks to
+/// half or double time (e.g. 64 instead of 128 on techno). Stability is
+/// measured on the middle 80% of inter-beat intervals so breakdowns without
+/// drums don't sink an otherwise locked grid.
+///
+/// Returns the chosen analysis plus a text block listing every pass.
+pub fn analyse_rhythm_robust(spectrogram: &Spectrogram) -> (RhythmAnalysis, String) {
+    const RANGES: [(f32, f32); 4] = [(50.0, 220.0), (70.0, 110.0), (100.0, 150.0), (140.0, 200.0)];
+    let mut passes: Vec<(f32, f32, RhythmAnalysis, f32)> = Vec::new();
+    for &(lo, hi) in RANGES.iter() {
+        let a = analyse_rhythm(spectrogram, Some(lo), Some(hi));
+        let score = core_stability(&a.beat_times);
+        passes.push((lo, hi, a, score));
+    }
+    // Score = detector confidence x a perceptual tempo prior (log-Gaussian
+    // around 120 BPM, one octave wide) x beat-grid stability. The prior is what
+    // breaks half/double-time ties: listeners tap most music at 90-160 BPM.
+    let score = |p: &(f32, f32, RhythmAnalysis, f32)| {
+        let oct = (p.2.tempo_bpm.max(1.0) / 120.0).log2();
+        let prior = (-0.5 * oct * oct).exp();
+        p.2.tempo_confidence * prior * (0.5 + 0.5 * p.3)
+    };
+    let best_idx = passes
+        .iter()
+        .enumerate()
+        .max_by(|(_, x), (_, y)| score(x).partial_cmp(&score(y)).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let max_conf = passes.iter().map(|p| p.2.tempo_confidence).fold(0.0_f32, f32::max);
+    let mut text = String::from("Tempo passes (range → BPM, core stability, confidence; * = chosen by confidence x tempo prior x stability):\n");
+    for (i, (lo, hi, a, sc)) in passes.iter().enumerate() {
+        text.push_str(&format!(
+            "  {}{:>3.0}–{:<3.0} → {:.1} BPM, {:.3}, {:.3}\n",
+            if i == best_idx { "* " } else { "  " },
+            lo,
+            hi,
+            a.tempo_bpm,
+            sc,
+            a.tempo_confidence
+        ));
+    }
+    if max_conf < 0.1 {
+        text.push_str("  ⚠ All passes low confidence (<0.1): likely free tempo / rubato or no steady beat. Treat BPM as unreliable.\n");
+    }
+    let chosen = passes.swap_remove(best_idx).2;
+    (chosen, text)
+}
+
+/// Tempo stability on the middle 80% of inter-beat intervals (sorted), so
+/// gaps in breakdowns and stray double-beats don't dominate.
+fn core_stability(beat_times: &[f32]) -> f32 {
+    if beat_times.len() < 8 {
+        return 0.0;
+    }
+    let mut ibis: Vec<f32> = beat_times.windows(2).map(|w| w[1] - w[0]).collect();
+    ibis.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let cut = ibis.len() / 10;
+    let core = &ibis[cut..ibis.len() - cut];
+    let mean = core.iter().sum::<f32>() / core.len() as f32;
+    if mean <= 0.0 {
+        return 0.0;
+    }
+    let var = core.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / core.len() as f32;
+    (1.0 - var.sqrt() / mean).clamp(0.0, 1.0)
+}
+
 pub fn beat_statistics(beat_times: &[f32]) -> Option<BeatStats> {
     // Need at least 2 beats to compute intervals
     if beat_times.len() < 2 {

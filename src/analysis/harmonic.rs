@@ -63,6 +63,54 @@ impl Chromagram {
         (PITCH_CLASSES[max_idx], max_val)
     }
 
+    /// Estimate the tonal centre and mode (ionian, dorian, phrygian, lydian,
+    /// mixolydian, aeolian, locrian) by matching the average chroma against
+    /// weighted scale templates: tonic 2.0, fifth 1.5, other scale tones 1.0,
+    /// non-scale tones -0.5. Krumhansl-Schmuckler only knows major/minor, so
+    /// e.g. dorian material can come out as the relative major; this does not.
+    ///
+    /// Returns (root, mode, fit) where fit is the Pearson correlation.
+    pub fn estimate_mode(&self) -> (&'static str, &'static str, f32) {
+        const MODES: [(&str, [usize; 7]); 7] = [
+            ("major (ionian)", [0, 2, 4, 5, 7, 9, 11]),
+            ("dorian", [0, 2, 3, 5, 7, 9, 10]),
+            ("phrygian", [0, 1, 3, 5, 7, 8, 10]),
+            ("lydian", [0, 2, 4, 6, 7, 9, 11]),
+            ("mixolydian", [0, 2, 4, 5, 7, 9, 10]),
+            ("minor (aeolian)", [0, 2, 3, 5, 7, 8, 10]),
+            ("locrian", [0, 1, 3, 5, 6, 8, 10]),
+        ];
+        let mut avg_chroma = [0.0_f32; 12];
+        for frame in &self.chroma {
+            for (i, &val) in frame.iter().enumerate() {
+                avg_chroma[i] += val;
+            }
+        }
+        let n = (self.n_frames.max(1)) as f32;
+        for v in &mut avg_chroma {
+            *v /= n;
+        }
+        let mut best = (0usize, MODES[0].0, f32::NEG_INFINITY);
+        for (name, degrees) in MODES.iter() {
+            let mut tpl = [-0.5_f32; 12];
+            for &d in degrees {
+                tpl[d] = 1.0;
+            }
+            tpl[0] = 2.0;
+            // Locrian has a diminished fifth; weight whatever fifth the mode has.
+            if degrees.contains(&7) {
+                tpl[7] = 1.5;
+            }
+            for shift in 0..12 {
+                let c = correlate(&avg_chroma, &tpl, shift);
+                if c > best.2 {
+                    best = (shift, name, c);
+                }
+            }
+        }
+        (PITCH_CLASSES[best.0], best.1, best.2)
+    }
+
     /// Estimate the overall key of the track using the Krumhansl-Schmuckler algorithm.
     ///
     /// This compares the average chroma profile against known profiles for
